@@ -990,6 +990,194 @@
     openDialogSafe('qr-dialog');
   }
 
+  const GENERATE_PROMPT_TEMPLATE = `Analisa as fotos ou descrição desta divisão e devolve APENAS um bloco JSON (sem comentários) para o SimpleCAD:
+{
+  "room": {
+    "name": "Nome da divisão",
+    "w": 420,
+    "h": 360,
+    "doors": [{ "wall": "bottom", "offset": 30, "width": 90, "hinge": "left" }],
+    "windows": [{ "wall": "top", "offset": 60, "width": 160 }],
+    "outlets": [{ "name": "T1", "wall": "left", "pos": 120 }]
+  },
+  "items": [
+    { "name": "Cama", "type": "bed", "w": 200, "h": 150, "zHeight": 45, "x": 280, "y": 140, "rot": 0, "color": "zinc" }
+  ]
+}
+Regras:
+- Medidas em cm. room.w e room.h entre 100 e 2000.
+- Coordenadas: (0,0) é o canto superior esquerdo; x cresce para a direita (0..w), y cresce para baixo (0..h). item.x e item.y são o centro do móvel.
+- wall: "top" | "bottom" | "left" | "right". hinge: "left" | "right".
+- type: "bed" | "nightstand" | "wardrobe" | "desk" | "chair" | "sofa" | "tv" | "pc" | "shelf" | "divider" | "easel" | "mirror" | "lamp" | "plant" | "appliance" | "rug" | "box".
+- color: "zinc" | "amber" | "sky" | "emerald" | "violet" | "rose".
+- Mantém os móveis dentro da divisão e sem bloquear a porta.`;
+
+  function openGenerateDialog() {
+    const area = document.getElementById('gen-textarea');
+    const fb = document.getElementById('gen-feedback');
+    if (area) area.value = '';
+    if (fb) fb.textContent = '';
+    openDialogSafe('generate-dialog');
+  }
+
+  function extractJsonBlock(rawText) {
+    const text = String(rawText || '').trim();
+    if (!text) throw new Error('Cola primeiro uma especificação JSON.');
+    const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    let body = fenced ? fenced[1].trim() : text;
+    const firstBrace = body.indexOf('{');
+    const lastBrace = body.lastIndexOf('}');
+    if (firstBrace === -1 || lastBrace === -1 || lastBrace <= firstBrace) {
+      throw new Error('Não foi encontrado nenhum bloco JSON válido no texto.');
+    }
+    body = body.slice(firstBrace, lastBrace + 1);
+    // Tolerate trailing commas produced by external tools
+    body = body.replace(/,\s*([}\]])/g, '$1');
+    return JSON.parse(body);
+  }
+
+  function generateProjectFromText(rawText) {
+    const fb = document.getElementById('gen-feedback');
+    try {
+      const parsed = extractJsonBlock(rawText);
+      window.SimpleCADProjectData.assertCompatible(parsed);
+      if (!parsed.room || typeof parsed.room !== 'object' || Array.isArray(parsed.room)) {
+        throw new Error('Falta o bloco "room" com largura (w) e comprimento (h) em cm.');
+      }
+
+      const validWalls = new Set(['top', 'bottom', 'left', 'right']);
+      const rw = Number(parsed.room.w);
+      const rh = Number(parsed.room.h);
+      const usedIds = new Set();
+      const uniqueId = (preferred, prefix, idx) => {
+        let base = typeof preferred === 'string' && preferred.trim() ? preferred.trim() : `${prefix}-${idx + 1}`;
+        if (['__proto__', 'prototype', 'constructor'].includes(base)) base = `${prefix}-${idx + 1}`;
+        let cand = base;
+        let n = 2;
+        while (usedIds.has(cand)) cand = `${base}-${n++}`;
+        usedIds.add(cand);
+        return cand;
+      };
+
+      const doors = Array.isArray(parsed.room.doors) ? parsed.room.doors.map((d, i) => ({
+        id: uniqueId(d?.id, 'door', i),
+        name: String(d?.name || 'Porta').slice(0, 40),
+        wall: validWalls.has(d?.wall) ? d.wall : 'bottom',
+        offset: Math.max(0, Number(d?.offset ?? 25)),
+        width: Math.max(40, Number(d?.width ?? 90)),
+        hinge: d?.hinge === 'right' ? 'right' : 'left',
+        swing: 'inward'
+      })) : [];
+
+      const windows = Array.isArray(parsed.room.windows) ? parsed.room.windows.map((w, i) => ({
+        id: uniqueId(w?.id, 'win', i),
+        name: String(w?.name || 'Janela').slice(0, 40),
+        wall: validWalls.has(w?.wall) ? w.wall : 'top',
+        offset: Math.max(0, Number(w?.offset ?? 40)),
+        width: Math.max(20, Number(w?.width ?? 120))
+      })) : [];
+
+      const outlets = Array.isArray(parsed.room.outlets) ? parsed.room.outlets.map((o, i) => ({
+        id: uniqueId(o?.id, 'T', i),
+        name: String(o?.name || `T${i + 1}`).slice(0, 12),
+        wall: validWalls.has(o?.wall) ? o.wall : 'left',
+        pos: Math.max(0, Number(o?.pos ?? 100))
+      })) : [];
+
+      const rawItems = Array.isArray(parsed.items) ? parsed.items : (Array.isArray(parsed.furniture) ? parsed.furniture : []);
+      const archMap = new Map((window.ARCHETYPES || []).map(a => [a.type, a]));
+      const items = rawItems.map((it, i) => {
+        if (!it || typeof it !== 'object' || Array.isArray(it)) {
+          throw new Error(`Móvel #${i + 1} inválido.`);
+        }
+        const name = String(it.name || it.nome || `Móvel ${i + 1}`).slice(0, 60);
+        const inferred = typeof window.parseQuickAddText === 'function' ? window.parseQuickAddText(name) : null;
+        const type = archMap.has(it.type) ? it.type : (inferred?.type || 'box');
+        const arch = archMap.get(type) || { defaultW: 60, defaultH: 45, defaultZ: 75, color: 'zinc', ignoreCollision: false };
+        const w = Math.max(4, Math.min(600, Number(it.w ?? it.width ?? arch.defaultW)));
+        const h = Math.max(4, Math.min(600, Number(it.h ?? it.depth ?? arch.defaultH)));
+        const zHeight = Math.max(1, Math.min(350, Number(it.zHeight ?? it.z ?? it.height ?? arch.defaultZ)));
+        const rot = normalizeAngle(Number(it.rot ?? it.rotation ?? 0) || 0);
+        const color = Object.prototype.hasOwnProperty.call(window.COLOR_PALETTE, it.color) ? it.color : arch.color;
+        const item = {
+          id: uniqueId(it.id, 'item', i),
+          name,
+          type,
+          w,
+          h,
+          zHeight,
+          x: Number(it.cx ?? it.x ?? Math.round((Number.isFinite(rw) ? rw : 400) / 2)),
+          y: Number(it.cy ?? it.y ?? Math.round((Number.isFinite(rh) ? rh : 360) / 2)),
+          rot,
+          foldAngles: type === 'divider' ? sanitizeFoldAngles(it.foldAngles) : undefined,
+          color,
+          ignoreCollision: it.ignoreCollision !== undefined ? Boolean(it.ignoreCollision) : Boolean(arch.ignoreCollision),
+          lockedDims: Boolean(it.lockedDims),
+          visible: it.visible !== false,
+          adjustable: type === 'divider',
+          photoDataUrl: null
+        };
+        if (typeof it.minX === 'number' && typeof it.minY === 'number' && it.x === undefined && it.cx === undefined) {
+          placeFromAABB(item, it.minX, it.minY);
+        }
+        return item;
+      });
+
+      const cables = Array.isArray(parsed.cables) ? parsed.cables.map((c, i) => ({
+        id: uniqueId(c?.id, 'cable', i),
+        name: String(c?.name || `Cabo ${i + 1}`).slice(0, 50),
+        fromId: String(c?.fromId || ''),
+        toId: String(c?.toId || ''),
+        maxMeters: Math.max(0.3, Math.min(50, Number(c?.maxMeters ?? 3.5))),
+        warnMeters: Math.max(0, Number(c?.warnMeters ?? Number(c?.maxMeters ?? 3.5) * 0.85)),
+        routingMode: c?.routingMode === 'wall' ? 'wall' : 'direct',
+        ...(typeof c?.color === 'string' ? { color: c.color } : {}),
+        visible: c?.visible !== false
+      })) : [];
+
+      const placements = {};
+      for (const it of items) {
+        placements[it.id] = {
+          cx: it.x, cy: it.y, rot: it.rot, w: it.w, h: it.h, zHeight: it.zHeight, visible: it.visible,
+          ...(it.type === 'divider' ? { foldAngles: it.foldAngles } : {})
+        };
+      }
+
+      const candidate = {
+        version: 2,
+        app: 'SimpleCAD',
+        room: {
+          name: String(parsed.room.name || 'Divisão').slice(0, 60),
+          w: rw,
+          h: rh,
+          wallThickness: Number(parsed.room.wallThickness ?? 14),
+          doors,
+          windows,
+          outlets
+        },
+        items,
+        cables,
+        layouts: [{ id: 'generated', name: 'Planta Gerada', builtIn: false, placements }],
+        activeLayoutId: 'generated',
+        selectedId: items[0]?.id ?? null,
+        gridStep: state.gridStep,
+        wallSnap: state.wallSnap,
+        style3d: state.style3d
+      };
+
+      window.SimpleCADProjectData.validate(candidate);
+      pushUndoSnapshot();
+      applyProjectState(candidate);
+      preserveSavedProject = false;
+      saveState();
+      syncUI();
+      closeDialogSafe('generate-dialog');
+      showToast('Planta gerada!');
+    } catch (err) {
+      if (fb) fb.textContent = `Erro ao gerar: ${err.message}`;
+    }
+  }
+
   // =========================================================================
   // 4. OBB GEOMETRY, RESIZE & 4-WALL DOOR MATH
   // =========================================================================
@@ -6164,6 +6352,28 @@
       state.measurePts = [];
       syncUI();
     });
+
+    const genOpenBtn = document.getElementById('btn-open-generate');
+    if (genOpenBtn) genOpenBtn.addEventListener('click', openGenerateDialog);
+    const copyGenTplBtn = document.getElementById('btn-copy-gen-template');
+    if (copyGenTplBtn) {
+      copyGenTplBtn.addEventListener('click', async () => {
+        const fb = document.getElementById('gen-feedback');
+        try {
+          await navigator.clipboard.writeText(GENERATE_PROMPT_TEMPLATE);
+          if (fb) fb.textContent = 'Modelo copiado para a área de transferência.';
+        } catch (_) {
+          document.getElementById('gen-textarea').value = GENERATE_PROMPT_TEMPLATE;
+          if (fb) fb.textContent = 'Modelo inserido abaixo para copiares.';
+        }
+      });
+    }
+    const applyGenBtn = document.getElementById('btn-apply-generate');
+    if (applyGenBtn) {
+      applyGenBtn.addEventListener('click', () => {
+        generateProjectFromText(document.getElementById('gen-textarea').value);
+      });
+    }
 
     const qrBtn = document.getElementById('btn-mobile-qr');
     if (qrBtn) qrBtn.addEventListener('click', openQrDialog);

@@ -674,6 +674,63 @@ test('live Wi-Fi sync (/api/project) synchronizes mobile edits and 1-tap camera 
   }
 });
 
+test('generate dialog parses prose-wrapped JSON with defaults, supports undo, and rejects invalid specs safely', async page => {
+  await load(page, fixture());
+  const original = await snapshot(page);
+
+  await page.locator('#btn-open-generate').click();
+  assert(await page.locator('#generate-dialog').evaluate(el => el.open), 'Generate dialog must open.');
+
+  // Invalid spec must stay open and preserve open project, saved project, and undo
+  await page.locator('#gen-textarea').fill('Texto sem JSON válido');
+  await page.locator('#btn-apply-generate').click();
+  assert(await page.locator('#generate-dialog').evaluate(el => el.open), 'Invalid input must keep dialog open.');
+  assert.match(await page.locator('#gen-feedback').textContent(), /Erro/i);
+  await page.locator('[data-close-dialog="generate-dialog"]').first().click();
+  assert.deepEqual(await snapshot(page), original);
+  assert.deepEqual(await persistedSnapshot(page), original);
+
+  // Prose-wrapped fenced JSON with trailing commas and minimal fields (missing IDs, zHeight, color, layouts)
+  const geminiStyleOutput = [
+    'Aqui está a planta estimada a partir das fotos:',
+    '```json',
+    '{',
+    '  "room": {',
+    '    "name": "Sala de Estar",',
+    '    "w": 480,',
+    '    "h": 390,',
+    '    "doors": [{ "wall": "bottom", "offset": 40, "width": 90, }],',
+    '    "windows": [{ "wall": "top", "offset": 100, "width": 180 }],',
+    '    "outlets": [{ "name": "T1", "wall": "left", "pos": 150 }],',
+    '  },',
+    '  "items": [',
+    '    { "name": "Sofá 3 Lugares", "type": "sofa", "w": 210, "h": 90, "x": 240, "y": 130, "rot": 0, },',
+    '    { "name": "Móvel TV", "type": "tv", "w": 150, "h": 40, "x": 240, "y": 350, "rot": 180 },',
+    '  ]',
+    '}',
+    '```',
+    'Podes ajustar as medidas exatas no editor.'
+  ].join('\n');
+
+  await page.locator('#btn-open-generate').click();
+  await page.locator('#gen-textarea').fill(geminiStyleOutput);
+  await page.locator('#btn-apply-generate').click();
+  await page.waitForFunction(() => !document.querySelector('#generate-dialog').open);
+
+  const generated = await snapshot(page);
+  assert.equal(generated.room.name, 'Sala de Estar');
+  assert.equal(generated.room.w, 480);
+  assert.equal(generated.room.h, 390);
+  assert.equal(generated.room.doors.length, 1);
+  assert.equal(generated.items.length, 2);
+  assert.equal(generated.items[0].type, 'sofa');
+  assert.equal(generated.items[0].zHeight, 78, 'Missing zHeight must default from archetype.');
+  assert.deepEqual(await persistedSnapshot(page), generated);
+
+  await page.locator('#btn-undo').click();
+  assert.deepEqual((await snapshot(page)).room, original.room, 'Undo must restore the previous project.');
+});
+
 async function main() {
   const browserPath = process.env.SIMPLECAD_BROWSER_PATH;
   if (browserPath && !path.isAbsolute(browserPath)) throw new Error('SIMPLECAD_BROWSER_PATH must be absolute.');

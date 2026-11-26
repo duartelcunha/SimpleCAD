@@ -2,9 +2,9 @@
 
 **Em uma frase:** planear a disposição dos móveis de um quarto retangular, em 2D e 3D (modos `Solid` e `Sketch`), 100% offline e com sincronização instantânea para telemóvel via QR Code.
 
-**Estado:** ramo `main` consolidado e publicado com suporte completo a telemóvel e acesso online sem servidores pagos (**PWA no GitHub Pages** + **Sincronização Ao Vivo PC ↔ Telemóvel por QR Code** embutida no `SimpleCAD.exe` `v1.2.0`), captura de fotografia com 1 toque no móvel selecionado, limites do quarto em `100–2000 cm`, layout responsivo verificado em `768×1024` e `390×844` e suite real de browser com 25 casos.
+**Estado:** ramo `main` consolidado e publicado com modal **Gerar Planta** (a partir de modelo estruturado colado de qualquer ferramenta externa, 100% offline/determinístico), sincronização local Wi-Fi endurecida (`BCryptGenRandom` + arranque sob demanda + teto de 16 ligações + anti-CSRF), PWA no GitHub Pages (`v1.2.0`), captura de foto com 1 toque e suite real de browser com 26 casos.
 
-**Última atualização:** 2026-11-19.
+**Última atualização:** 2026-11-26.
 
 ## Onde está
 - Ramo ativo e publicado: `main`.
@@ -20,7 +20,8 @@
 - **Dimensões do quarto unificadas (`100–2000 cm`)**: os campos numéricos `#room-w` e `#room-h` em `index.html` e os respetivos limites em `app.js` aceitam `100–2000 cm`, alinhados com a validação estrita de `project-data.js`.
 - **Responsividade em tablet e mobile (`768×1024` e `390×844`)**: eliminados o scroll horizontal e o corte de botões em `#main-toolbar` e na barra flutuante `#object-hud` (`.hud-actions`), mantido o badge `#cursor-coords` visível em `.bottom-readout` e posicionado o bloco de escala 2D (`ESCALA 1:50 | SIMPLECAD ARCH`) com margem limpa acima de `.bottom-readout`.
 - **Oclusão e ordenação 3D (`app.js`)**: `addBox3D` guarda os limites projetados no ecrã (`sMinX..sMaxY`) e `comparePrisms3D` ignora pares disjuntos no ecrã e exige consenso entre todos os eixos separadores antes de impor ordem topológica, eliminando ciclos que faziam a mesinha traseira e os puxadores traseiros atravessarem o roupeiro na vista 3D.
-- **Suite real no browser (`tests/browser-engine.cjs`)**: 25 casos verificados (incluindo oclusão 3D `Solid`/`Sketch`, limite `2000 cm`, invariantes responsivas em `768×1024` e `390×844`, geração de QR Code SVG + round-trip/rejeição segura de links comprimidos `#p=` e sincronização bidirecional PC ↔ Telemóvel `/api/project` com captura de fotografia), somando validação de sintaxe JS e a suite sintética anterior (`tests/verify-all.js`, 93 asserções).
+- **Gerar Planta (`#generate-dialog` em `index.html`, `app.js`)**: botão **Gerar** na barra superior com **Copiar Modelo** e extrator tolerante a texto/markdown (` ```json ` e vírgulas finais), completando automaticamente IDs, alturas/cores padrão por categoria e layouts, validado estritamente em `project-data.js` antes de alterar o estado e totalmente reversível com `Ctrl+Z`.
+- **Suite real no browser (`tests/browser-engine.cjs`)**: 26 casos verificados (incluindo oclusão 3D `Solid`/`Sketch`, limite `2000 cm`, invariantes responsivas em `768×1024` e `390×844`, QR Code SVG + `#p=`, sincronização PC ↔ Telemóvel `/api/project` com foto e geração de planta via `#generate-dialog`), somando validação de sintaxe JS e a suite sintética anterior (`tests/verify-all.js`, 93 asserções).
 - **Host nativo Windows (`native/`)**: usa `winit` + `wry` (WebView2) + `std::net` sem `glib`/GTK; verificações Rust (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`) e compilação release (`--locked`) de `SimpleCAD.exe` executadas sobre os ativos web finais.
 
 ## Decisões e limites

@@ -2313,6 +2313,12 @@ dialog[open]:not([data-closing])::backdrop {
   padding: 0 6px;
 }
 
+.gen-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 /* ============================================================================
    RESPONSIVE BREAKPOINTS (Touch / Tablet / Mobile <= 1150px, 768px, 420px)
    ============================================================================ */
@@ -2383,20 +2389,20 @@ dialog[open]:not([data-closing])::backdrop {
   }
 
   .tb-select {
-    min-block-size: 38px;
-    min-inline-size: 108px;
-    max-inline-size: 152px;
-    flex: 1 1 116px;
+    min-block-size: 36px;
+    min-inline-size: 98px;
+    max-inline-size: 142px;
+    flex: 1 1 108px;
     font-size: 12px;
   }
 
   .tb-btn {
-    min-height: 38px;
-    min-width: 38px;
+    min-height: 36px;
+    min-width: 36px;
   }
 
   .view-segmented {
-    min-height: 38px;
+    min-height: 36px;
     padding: 3px;
   }
 

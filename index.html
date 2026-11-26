@@ -8,7 +8,7 @@
   <title>SimpleCAD — Studio Bedroom (440×380 cm)</title>
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="manifest" href="./manifest.webmanifest" />
-  <link rel="stylesheet" href="./styles.css?v=40" />
+  <link rel="stylesheet" href="./styles.css?v=41" />
 </head>
 <body>
   <div class="app-shell">
@@ -131,8 +131,11 @@
 
         <span role="separator" aria-orientation="vertical" class="tb-sep"></span>
 
-        <!-- Export / Files / Mobile QR -->
-        <div class="tb-group" role="group" aria-label="Ficheiros, exportação e telemóvel">
+        <!-- Export / Files / Mobile QR / Generate -->
+        <div class="tb-group" role="group" aria-label="Gerar, ficheiros, exportação e telemóvel">
+          <button id="btn-open-generate" type="button" class="tb-btn tb-btn-icon" aria-label="Gerar planta a partir de texto" title="Gerar planta">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/><path d="M15 15h3"/><path d="M16.5 13.5v3"/></svg>
+          </button>
           <button id="btn-mobile-qr" type="button" class="tb-btn tb-btn-icon" aria-label="Abrir no telemóvel por QR Code" title="Usar no Telemóvel ou noutro PC (QR Code)">
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z"/><path d="M20 14v3h-3"/><path d="M14 20h3"/><path d="M20 20h.01"/></svg>
           </button>
@@ -755,8 +758,31 @@
     </div>
   </dialog>
 
-  <script src="./default-room.js?v=40"></script>
-  <script src="./project-data.js?v=40"></script>
-  <script src="./app.js?v=40"></script>
+  <!-- MODAL 7: GENERATE FLOORPLAN FROM STRUCTURED SPEC -->
+  <dialog id="generate-dialog" closedby="any" aria-labelledby="generate-dialog-title">
+    <div class="dialog-card">
+      <div class="dialog-head">
+        <h2 id="generate-dialog-title">Gerar Planta</h2>
+        <button type="button" class="dialog-close" data-close-dialog="generate-dialog" aria-label="Fechar janela"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div class="dialog-body">
+        <div class="gen-actions-row">
+          <button id="btn-copy-gen-template" type="button" class="btn-secondary">Copiar Modelo</button>
+          <span class="helper-copy">Copia o formato, cola o resultado abaixo e gera a planta.</span>
+        </div>
+        <label for="gen-textarea" class="micro-label">ESPECIFICAÇÃO</label>
+        <textarea id="gen-textarea" rows="10" class="field-input json-area tabular" placeholder="Cola aqui a resposta ou bloco JSON..."></textarea>
+        <div id="gen-feedback" class="json-feedback" role="status"></div>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" class="btn-secondary" data-close-dialog="generate-dialog">Cancelar</button>
+        <button id="btn-apply-generate" type="button" class="btn-primary">Gerar</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="./default-room.js?v=41"></script>
+  <script src="./project-data.js?v=41"></script>
+  <script src="./app.js?v=41"></script>
 </body>
 </html>

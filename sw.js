@@ -1,12 +1,12 @@
 /* SimpleCAD Offline-First Service Worker (Zero external dependencies) */
-const CACHE_NAME = 'simplecad-offline-v40';
+const CACHE_NAME = 'simplecad-offline-v41';
 const STATIC_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=40',
-  './default-room.js?v=40',
-  './project-data.js?v=40',
-  './app.js?v=40',
+  './styles.css?v=41',
+  './default-room.js?v=41',
+  './project-data.js?v=41',
+  './app.js?v=41',
   './icon.svg',
   './manifest.webmanifest'
 ];
