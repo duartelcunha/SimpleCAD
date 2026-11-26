@@ -894,6 +894,23 @@
     }
   }
 
+  function activateLiveSyncFromInfo(info) {
+    if (!info || !info.active) return false;
+    liveSync.active = true;
+    liveSync.token = info.token || liveSync.token;
+    liveSync.lanUrls = Array.isArray(info.lanUrls) ? info.lanUrls : [];
+    const qrBtn = document.getElementById('btn-mobile-qr');
+    if (qrBtn) qrBtn.classList.add('is-live');
+    if (!liveSync.timer) {
+      liveSync.timer = setInterval(() => pullRemoteProject(false), 1200);
+      window.addEventListener('focus', () => pullRemoteProject(false));
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) pullRemoteProject(false);
+      });
+    }
+    return true;
+  }
+
   async function initLiveSync() {
     if (IS_PREVIEW) return;
     const isNativeHost = window.location.protocol === 'simplecad:';
@@ -903,19 +920,20 @@
       const res = await fetch(`/api/sync-info${q}`, { cache: 'no-store' });
       if (!res.ok) return;
       const info = await res.json();
-      if (!info || !info.active) return;
-      liveSync.active = true;
-      liveSync.token = info.token || liveSync.token;
-      liveSync.lanUrls = Array.isArray(info.lanUrls) ? info.lanUrls : [];
-      const qrBtn = document.getElementById('btn-mobile-qr');
-      if (qrBtn) qrBtn.classList.add('is-live');
-      await pullRemoteProject(true);
-      if (!liveSync.timer) {
-        liveSync.timer = setInterval(() => pullRemoteProject(false), 1200);
-        window.addEventListener('focus', () => pullRemoteProject(false));
-        document.addEventListener('visibilitychange', () => {
-          if (!document.hidden) pullRemoteProject(false);
-        });
+      if (activateLiveSyncFromInfo(info)) {
+        await pullRemoteProject(true);
+      }
+    } catch (_) {}
+  }
+
+  async function startNativeLanSync() {
+    if (window.location.protocol !== 'simplecad:' || liveSync.active) return;
+    try {
+      const res = await fetch('/api/sync-start', { method: 'POST', cache: 'no-store' });
+      if (!res.ok) return;
+      const info = await res.json();
+      if (activateLiveSyncFromInfo(info)) {
+        await pushRemoteProject(snapshotProjectData());
       }
     } catch (_) {}
   }
@@ -965,7 +983,8 @@
     qrBox.innerHTML = generateQrSvg(targetUrl);
   }
 
-  function openQrDialog() {
+  async function openQrDialog() {
+    await startNativeLanSync();
     liveSync.qrMode = (liveSync.active && liveSync.lanUrls.length > 0) ? 'lan' : 'cloud';
     updateQrDialogUI();
     openDialogSafe('qr-dialog');

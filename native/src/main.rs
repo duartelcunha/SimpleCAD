@@ -5,11 +5,15 @@ use std::{
     collections::BTreeSet,
     env,
     error::Error,
+    ffi::c_void,
     fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream, UdpSocket},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -26,6 +30,18 @@ use wry::{
     Theme as WebViewTheme, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
 };
 
+#[link(name = "bcrypt")]
+extern "system" {
+    fn BCryptGenRandom(
+        h_algorithm: *mut c_void,
+        pb_buffer: *mut u8,
+        cb_buffer: u32,
+        dw_flags: u32,
+    ) -> i32;
+}
+
+const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+
 const ICON_64_RGBA: &[u8] = include_bytes!("../icon_64.rgba");
 const INDEX_HTML: &[u8] = include_bytes!("../../index.html");
 const STYLES_CSS: &[u8] = include_bytes!("../../styles.css");
@@ -37,15 +53,25 @@ const MANIFEST_JSON: &[u8] = include_bytes!("../../manifest.webmanifest");
 const SW_JS: &[u8] = include_bytes!("../../sw.js");
 
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CONCURRENT_CONNS: usize = 16;
 
 struct SharedSyncState {
     revision: u64,
     updated_at: u64,
     project_json: Option<String>,
+    server_started: bool,
     port: u16,
     token: String,
     lan_ips: Vec<String>,
     storage_file: PathBuf,
+}
+
+struct ConnGuard(Arc<AtomicUsize>);
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 fn app_root_dir() -> PathBuf {
@@ -70,25 +96,47 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn generate_csprng_token() -> String {
+    let mut bytes = [0u8; 16];
+    // SAFETY: BCryptGenRandom writes exactly `bytes.len()` random bytes using the OS CSPRNG.
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr(),
+            bytes.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status != 0 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0x51a7_ecad);
+        let pid = u128::from(std::process::id());
+        let mixed = nanos ^ (pid << 32) ^ 0x9e37_79b9_7f4a_7c15;
+        bytes = mixed.to_be_bytes();
+    }
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
 fn load_or_create_token() -> String {
     let token_path = app_root_dir().join("sync-token.txt");
     if let Ok(existing) = fs::read_to_string(&token_path) {
         let clean: String = existing
             .trim()
             .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
+            .filter(|c| c.is_ascii_hexdigit())
             .collect();
-        if clean.len() >= 12 {
+        if clean.len() >= 32 {
             return clean;
         }
     }
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0x51a7_ecad);
-    let pid = u128::from(std::process::id());
-    let mixed = nanos ^ (pid << 32) ^ 0x9e37_79b9_7f4a_7c15;
-    let token = format!("{mixed:016x}");
+    let token = generate_csprng_token();
     let _ = fs::write(&token_path, &token);
     token
 }
@@ -144,6 +192,81 @@ fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.bytes().zip(b.bytes()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn ensure_lan_server_started(sync_state: &Arc<Mutex<SharedSyncState>>) {
+    let mut guard = match sync_state.lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if guard.server_started {
+        guard.lan_ips = detect_lan_ips();
+        return;
+    }
+
+    let mut bound_listener = None;
+    let mut chosen_port = 0u16;
+    for port in 4173..=4183 {
+        if let Ok(listener) = TcpListener::bind(("0.0.0.0", port)) {
+            chosen_port = port;
+            bound_listener = Some(listener);
+            break;
+        }
+    }
+
+    if let Some(listener) = bound_listener {
+        guard.server_started = true;
+        guard.port = chosen_port;
+        guard.lan_ips = detect_lan_ips();
+        drop(guard);
+
+        let thread_state = Arc::clone(sync_state);
+        let active_conns = Arc::new(AtomicUsize::new(0));
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let current = active_conns.load(Ordering::Acquire);
+                if current >= MAX_CONCURRENT_CONNS {
+                    drop(stream);
+                    continue;
+                }
+                active_conns.fetch_add(1, Ordering::AcqRel);
+                let client_state = Arc::clone(&thread_state);
+                let conn_counter = Arc::clone(&active_conns);
+                thread::spawn(move || {
+                    let _guard = ConnGuard(conn_counter);
+                    handle_tcp_client(stream, client_state);
+                });
+            }
+        });
+    }
+}
+
+fn build_sync_info_json(state: &SharedSyncState) -> Vec<u8> {
+    let urls_json: Vec<String> = state
+        .lan_ips
+        .iter()
+        .map(|ip| format!("\"http://{}:{}/?sync={}\"", ip, state.port, state.token))
+        .collect();
+    let payload = format!(
+        "{{\"active\":{},\"canStart\":true,\"port\":{},\"token\":\"{}\",\"lanUrls\":[{}],\"revision\":{}}}",
+        state.server_started && state.port > 0,
+        state.port,
+        state.token,
+        urls_json.join(","),
+        state.revision
+    );
+    payload.into_bytes()
+}
+
 fn handle_api_request(
     method: &str,
     path: &str,
@@ -152,6 +275,29 @@ fn handle_api_request(
     is_trusted_host: bool,
     sync_state: &Arc<Mutex<SharedSyncState>>,
 ) -> (u16, &'static str, Vec<u8>) {
+    if path == "/api/sync-start" && method == "POST" {
+        if !is_trusted_host {
+            return (
+                403,
+                "application/json; charset=utf-8",
+                b"{\"active\":false,\"error\":\"forbidden\"}".to_vec(),
+            );
+        }
+        ensure_lan_server_started(sync_state);
+        return match sync_state.lock() {
+            Ok(state) => (
+                200,
+                "application/json; charset=utf-8",
+                build_sync_info_json(&state),
+            ),
+            Err(_) => (
+                500,
+                "application/json; charset=utf-8",
+                b"{\"error\":\"lock\"}".to_vec(),
+            ),
+        };
+    }
+
     let Ok(mut state) = sync_state.lock() else {
         return (
             500,
@@ -161,7 +307,8 @@ fn handle_api_request(
     };
 
     let supplied_token = query_param(query, "token").unwrap_or("");
-    let authorized = is_trusted_host || (!state.token.is_empty() && supplied_token == state.token);
+    let authorized = is_trusted_host
+        || (!state.token.is_empty() && constant_time_eq(supplied_token, &state.token));
 
     if path == "/api/sync-info" && method == "GET" {
         if !authorized {
@@ -171,20 +318,11 @@ fn handle_api_request(
                 b"{\"active\":false,\"error\":\"forbidden\"}".to_vec(),
             );
         }
-        let urls_json: Vec<String> = state
-            .lan_ips
-            .iter()
-            .map(|ip| format!("\"http://{}:{}/?sync={}\"", ip, state.port, state.token))
-            .collect();
-        let payload = format!(
-            "{{\"active\":{},\"port\":{},\"token\":\"{}\",\"lanUrls\":[{}],\"revision\":{}}}",
-            state.port > 0,
-            state.port,
-            state.token,
-            urls_json.join(","),
-            state.revision
+        return (
+            200,
+            "application/json; charset=utf-8",
+            build_sync_info_json(&state),
         );
-        return (200, "application/json; charset=utf-8", payload.into_bytes());
     }
 
     if path == "/api/project" {
@@ -240,6 +378,14 @@ fn handle_api_request(
     )
 }
 
+fn origin_matches_host(origin: &str, host: &str) -> bool {
+    let stripped = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+        .unwrap_or(origin);
+    stripped.eq_ignore_ascii_case(host)
+}
+
 fn handle_tcp_client(mut stream: TcpStream, sync_state: Arc<Mutex<SharedSyncState>>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(4)));
@@ -272,10 +418,18 @@ fn handle_tcp_client(mut stream: TcpStream, sync_state: Arc<Mutex<SharedSyncStat
     let raw_target = req_parts.next().unwrap_or("/");
 
     let mut content_length = 0usize;
+    let mut host_hdr: Option<&str> = None;
+    let mut origin_hdr: Option<&str> = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse::<usize>().unwrap_or(0);
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("content-length") {
+                content_length = val.parse::<usize>().unwrap_or(0);
+            } else if key.eq_ignore_ascii_case("host") {
+                host_hdr = Some(val);
+            } else if key.eq_ignore_ascii_case("origin") {
+                origin_hdr = Some(val);
             }
         }
     }
@@ -294,7 +448,19 @@ fn handle_tcp_client(mut stream: TcpStream, sync_state: Arc<Mutex<SharedSyncStat
     let body_end = (body_start + content_length).min(buffer.len());
     let body = &buffer[body_start..body_end];
 
-    let (status, mime, resp_body) = if path.starts_with("/api/") {
+    let cross_origin_post = method == "POST"
+        && match (origin_hdr, host_hdr) {
+            (Some(origin), Some(host)) => !origin_matches_host(origin, host),
+            _ => false,
+        };
+
+    let (status, mime, resp_body) = if cross_origin_post {
+        (
+            403,
+            "application/json; charset=utf-8",
+            b"{\"error\":\"cross_origin_forbidden\"}".to_vec(),
+        )
+    } else if path.starts_with("/api/") {
         handle_api_request(method, path, query, body, false, &sync_state)
     } else if let Some((m, bytes)) = embedded_asset(path) {
         (200, m, bytes.to_vec())
@@ -311,7 +477,7 @@ fn handle_tcp_client(mut stream: TcpStream, sync_state: Arc<Mutex<SharedSyncStat
     };
 
     let header = format!(
-        "HTTP/1.1 {status_text}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status_text}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         resp_body.len()
     );
     let _ = stream.write_all(header.as_bytes());
@@ -319,44 +485,23 @@ fn handle_tcp_client(mut stream: TcpStream, sync_state: Arc<Mutex<SharedSyncStat
     let _ = stream.flush();
 }
 
-fn start_lan_sync_server() -> Arc<Mutex<SharedSyncState>> {
+fn create_sync_state() -> Arc<Mutex<SharedSyncState>> {
     let storage_file = app_root_dir().join("shared-project.json");
     let initial_json = fs::read_to_string(&storage_file)
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| s.starts_with('{') && s.ends_with('}'));
 
-    let mut bound_listener = None;
-    let mut chosen_port = 0u16;
-    for port in 4173..=4183 {
-        if let Ok(listener) = TcpListener::bind(("0.0.0.0", port)) {
-            chosen_port = port;
-            bound_listener = Some(listener);
-            break;
-        }
-    }
-
-    let state = Arc::new(Mutex::new(SharedSyncState {
+    Arc::new(Mutex::new(SharedSyncState {
         revision: u64::from(initial_json.is_some()),
         updated_at: now_epoch_ms(),
         project_json: initial_json,
-        port: chosen_port,
+        server_started: false,
+        port: 0,
         token: load_or_create_token(),
-        lan_ips: detect_lan_ips(),
+        lan_ips: Vec::new(),
         storage_file,
-    }));
-
-    if let Some(listener) = bound_listener {
-        let thread_state = Arc::clone(&state);
-        thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let client_state = Arc::clone(&thread_state);
-                thread::spawn(move || handle_tcp_client(stream, client_state));
-            }
-        });
-    }
-
-    state
+    }))
 }
 
 fn main() {
@@ -367,7 +512,7 @@ fn main() {
 }
 
 fn run_app() -> Result<(), Box<dyn Error>> {
-    let sync_state = start_lan_sync_server();
+    let sync_state = create_sync_state();
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = App {
